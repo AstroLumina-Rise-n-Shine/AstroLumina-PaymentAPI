@@ -11,6 +11,7 @@ import {
   originGuard,
   corsMiddleware,
   rateLimiter,
+  docsCsp,
 } from "./middleware/security.js";
 import {
   payloadTooLargeHandler,
@@ -20,6 +21,7 @@ import {
 import healthRouter from "./routes/health.js";
 import { metricsHandler, metricsMiddleware } from "./metrics.js";
 import checkoutRouter from "./routes/checkout.js";
+import { createDocsRouter } from "./docs/router.js";
 
 const isProduction = env.NODE_ENV === "production";
 
@@ -39,6 +41,7 @@ app.use(metricsMiddleware);
 
 // ─── Security ────────────────────────────────────────────────
 app.use(securityHeaders);
+app.use(docsCsp);
 app.use(permissionsPolicy);
 // Strict origin guard: must run before cors() so disallowed (but
 // present) Origin headers get a plain 403 instead of CORS filtering.
@@ -72,6 +75,7 @@ app.get("/robots.txt", (_req, res) => {
 // ─── Routes ──────────────────────────────────────────────────
 app.use(healthRouter);
 app.use(checkoutRouter);
+app.use(createDocsRouter(env.NODE_ENV));
 
 // ─── Error handling ──────────────────────────────────────────
 app.use(payloadTooLargeHandler);
