@@ -463,7 +463,7 @@ jobs:
           # Ignore missing previous commits (common after squash merges or branch rebases)
           SENTRY_IGNORE_PREVIOUS_COMMITS: true
         with:
-          version: ${{ needs.version.outputs.version }}
+          release: ${{ needs.version.outputs.version }}
           projects: astrolumina-payments-api
           environment: production
           inject: true
