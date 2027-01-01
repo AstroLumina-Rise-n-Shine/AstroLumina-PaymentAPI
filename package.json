@@ -1,7 +1,7 @@
 {
   "name": "astrolumina-payment-api",
   "version": "2.0.0",
-  "description": "Revolut Pay Payment API for AstroLumina — astrological services checkout",
+  "description": "Revolut Pay Payment API for AstroLumina \u2014 astrological services checkout",
   "main": "dist/server.js",
   "type": "module",
   "engines": {
@@ -47,5 +47,8 @@
     "@sentry/node-cpu-profiler": true,
     "esbuild": true,
     "@scarf/scarf@1.4.0": true
+  },
+  "overrides": {
+    "glob": "15.0.21"
   }
 }
