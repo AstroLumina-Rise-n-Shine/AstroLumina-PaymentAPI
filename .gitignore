@@ -39,3 +39,7 @@ coverage
 # Agent guidelines (generated per session)
 AGENTS.md
 .planning/
+
+# Agent/tooling artifacts (local state, not for VCS)
+docs/plans/
+.superpowers/

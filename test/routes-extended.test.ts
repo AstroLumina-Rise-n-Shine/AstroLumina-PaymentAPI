@@ -1,201 +1,161 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import "./setup-env-process.js";
-import type { RequestInfo, URL, RequestInit } from "node:url";
 
-const mockFetch = (() => {
-  let impl: ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) | null = null;
-  return {
-    set: (fn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) => {
-      impl = fn;
-    },
-    clear: () => {
-      impl = null;
-    },
-    calls: [] as Array<[RequestInfo | URL, RequestInit?]>,
-    invoke: async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (impl) {
-        mockFetch.calls.push([input, init]);
-        return impl(input, init);
-      }
-      throw new Error("fetch not mocked");
-    },
-  };
-})();
+import {
+  createCheckoutSchema,
+  verifyOrderSchema,
+} from "../src/routes/checkout.js";
 
-;(globalThis as { fetch?: typeof fetch }).fetch = mockFetch.invoke.bind(mockFetch);
+const RETURN_URL = "https://astrolumina.ro/booking";
 
-import { checkoutBodySchema } from "../src/routes/checkout.js";
-
-function mockResponse(ok: boolean, data: unknown, status = 200) {
-  return {
-    ok,
-    status,
-    json: async () => data,
-    text: async () => JSON.stringify(data),
-  } as Response;
-}
-
-describe("checkoutBodySchema", () => {
-  it("accepts valid minimal payload", () => {
-    const res = checkoutBodySchema.safeParse({ amount: 1500, currency: "EUR" });
-    assert.equal(res.success, true);
-    if (res.success) {
-      assert.equal(res.data.amount, 1500);
-      assert.equal(res.data.currency, "EUR");
-      assert.equal(res.data.ticketCount, 1);
+describe("createCheckoutSchema", () => {
+  it("accepts every catalog product", () => {
+    for (const product of [
+      "ghid-saturn-in-berbec",
+      "astrograma-natala-si-karmica",
+      "astrograma-relationala",
+      "astrograma-previzionala",
+    ]) {
+      const res = createCheckoutSchema.safeParse({ product, returnUrl: RETURN_URL });
+      assert.equal(res.success, true, product);
     }
   });
 
-  it("requires amount >= 1", () => {
-    assert.equal(checkoutBodySchema.safeParse({ amount: 0, currency: "EUR" }).success, false);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 1, currency: "EUR" }).success, true);
-    assert.equal(checkoutBodySchema.safeParse({ amount: -5, currency: "EUR" }).success, false);
-  });
-
-  it("requires integer amount", () => {
-    assert.equal(checkoutBodySchema.safeParse({ amount: 1500.5, currency: "EUR" }).success, false);
-  });
-
-  it("rejects amount above 100M", () => {
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100_000_001, currency: "EUR" }).success, false);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100_000_000, currency: "EUR" }).success, true);
-  });
-
-  it("requires 3-letter uppercase currency", () => {
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "EUR" }).success, true);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "usd" }).success, false);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "EURO" }).success, false);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "123" }).success, false);
-  });
-
-  it("defaults ticketCount to 1", () => {
-    const res = checkoutBodySchema.safeParse({ amount: 100, currency: "EUR" });
+  it("coerces ticketCount from strings", () => {
+    const res = createCheckoutSchema.safeParse({
+      product: "eveniment-constelatii",
+      eventId: "evt-1",
+      ticketCount: "4",
+      returnUrl: RETURN_URL,
+    });
     assert.equal(res.success, true);
-    if (res.success) assert.equal(res.data.ticketCount, 1);
+    if (res.success) assert.equal(res.data.ticketCount, 4);
   });
 
-  it("accepts ticketCount 1-20", () => {
-    for (const tc of [1, 10, 20]) {
-      const res = checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", ticketCount: tc });
-      assert.equal(res.success, true, `ticketCount ${tc}`);
+  it("rejects ticketCount above 20 for the event product", () => {
+    assert.equal(
+      createCheckoutSchema.safeParse({
+        product: "eveniment-constelatii",
+        eventId: "evt-1",
+        ticketCount: 21,
+        returnUrl: RETURN_URL,
+      }).success,
+      false,
+    );
+  });
+
+  it("rejects non-integer ticketCount", () => {
+    assert.equal(
+      createCheckoutSchema.safeParse({
+        product: "eveniment-constelatii",
+        eventId: "evt-1",
+        ticketCount: 2.5,
+        returnUrl: RETURN_URL,
+      }).success,
+      false,
+    );
+  });
+
+  it("rejects ticketCount other than 1 for non-ticketed products", () => {
+    assert.equal(
+      createCheckoutSchema.safeParse({
+        product: "ghid-saturn-in-berbec",
+        ticketCount: 2,
+        returnUrl: RETURN_URL,
+      }).success,
+      false,
+    );
+  });
+
+  it("rejects returnUrl with non-http protocols", () => {
+    for (const bad of [
+      "ftp://astrolumina.ro/x",
+      "file:///etc/passwd",
+      "data:text/html,x",
+      "//astrolumina.ro/path",
+    ]) {
+      assert.equal(
+        createCheckoutSchema.safeParse({
+          product: "ghid-saturn-in-berbec",
+          returnUrl: bad,
+        }).success,
+        false,
+        bad,
+      );
     }
   });
 
-  it("rejects ticketCount outside range", () => {
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", ticketCount: 0 }).success, false);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", ticketCount: 21 }).success, false);
+  it("rejects returnUrl longer than 2048 chars", () => {
+    assert.equal(
+      createCheckoutSchema.safeParse({
+        product: "ghid-saturn-in-berbec",
+        returnUrl: `https://astrolumina.ro/${"a".repeat(2048)}`,
+      }).success,
+      false,
+    );
   });
 
-  it("accepts optional eventId", () => {
-    const res = checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", eventId: "evt-123" });
-    assert.equal(res.success, true);
-    if (res.success) assert.equal(res.data.eventId, "evt-123");
+  it("rejects invalid customerEmail", () => {
+    assert.equal(
+      createCheckoutSchema.safeParse({
+        product: "ghid-saturn-in-berbec",
+        customerEmail: "not-an-email",
+        returnUrl: RETURN_URL,
+      }).success,
+      false,
+    );
   });
 
-  it("rejects eventId with control characters", () => {
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", eventId: "ev\r\nX" }).success, false);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", eventId: "ev\x00X" }).success, false);
-  });
-
-  it("rejects eventId longer than 100 chars", () => {
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", eventId: "a".repeat(101) }).success, false);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", eventId: "a".repeat(100) }).success, true);
-  });
-
-  it("accepts optional product up to 64 chars", () => {
-    const res = checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", product: "ghid-saturn-in-berbec" });
-    assert.equal(res.success, true);
-    if (res.success) assert.equal(res.data.product, "ghid-saturn-in-berbec");
-  });
-
-  it("rejects empty product", () => {
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", product: "" }).success, false);
-  });
-
-  it("rejects product longer than 64 chars", () => {
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", product: "a".repeat(65) }).success, false);
-  });
-
-  it("rejects missing amount or currency", () => {
-    assert.equal(checkoutBodySchema.safeParse({ currency: "EUR" }).success, false);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100 }).success, false);
-  });
-
-  it("ignores unknown fields", () => {
-    const res = checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", extra: true });
-    assert.equal(res.success, true);
+  it("rejects invalid cancelUrl", () => {
+    assert.equal(
+      createCheckoutSchema.safeParse({
+        product: "ghid-saturn-in-berbec",
+        cancelUrl: "notaurl",
+        returnUrl: RETURN_URL,
+      }).success,
+      false,
+    );
   });
 });
 
-describe("Revolut order creation logic", () => {
-  it("posts to sandbox base URL with correct headers", async () => {
-    mockFetch.set(async () => mockResponse(true, { token: "ord_abc" }, 200));
-    mockFetch.calls = [];
-
-    const REVOLUT_API_BASE = "https://sandbox-merchant.revolut.com";
-    const REVOLUT_API_VERSION = "2026-08-17";
-    const REVOLUT_PAY_SECRET_KEY = "sk_test_dummy";
-
-    const response = await mockFetch.invoke(`${REVOLUT_API_BASE}/api/orders`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${REVOLUT_PAY_SECRET_KEY}`,
-        "Content-Type": "application/json",
-        "Revolut-Api-Version": REVOLUT_API_VERSION,
-      },
-      body: JSON.stringify({
-        amount: 1500,
-        currency: "EUR",
-        metadata: { ticketCount: "1", product: "ghid-saturn-in-berbec" },
-      }),
-    });
-
-    assert.equal(response.ok, true);
-    const [url, init] = mockFetch.calls[0];
-    assert.equal(url, "https://sandbox-merchant.revolut.com/api/orders");
-    assert.equal(init?.method, "POST");
-    assert.equal(init?.headers?.Authorization, "Bearer sk_test_dummy");
-    assert.equal(init?.headers?.["Revolut-Api-Version"], "2026-08-17");
-    const body = JSON.parse(init!.body as string);
-    assert.equal(body.amount, 1500);
-    assert.equal(body.currency, "EUR");
-    assert.equal(body.metadata.ticketCount, "1");
-    assert.equal(body.metadata.product, "ghid-saturn-in-berbec");
-    mockFetch.clear();
-  });
-
-  it("throws when Revolut API returns non-ok", async () => {
-    mockFetch.set(async () => mockResponse(false, { error: "invalid key" }, 401));
-    let threw = false;
-    try {
-      const response = await mockFetch.invoke("https://sandbox-merchant.revolut.com/api/orders", {
-        method: "POST",
-        headers: { Authorization: "Bearer sk_test_dummy" },
-        body: JSON.stringify({ amount: 1500, currency: "EUR", metadata: {} }),
-      });
-      if (!response.ok) {
-        const errorText = await (response as any).text();
-        throw new Error(`Revolut order creation failed: ${response.status} - ${errorText}`);
-      }
-    } catch (err) {
-      threw = true;
-      assert.equal((err as Error).message, "Revolut order creation failed: 401 - {\"error\":\"invalid key\"}");
+describe("verifyOrderSchema", () => {
+  it("requires orderId matching the allowed charset", () => {
+    assert.equal(
+      verifyOrderSchema.safeParse({
+        orderId: "pay_abc-DEF_123",
+        product: "ghid-saturn-in-berbec",
+      }).success,
+      true,
+    );
+    for (const bad of ["pay id", "pay/id", "pay.id", "pay+id"]) {
+      assert.equal(
+        verifyOrderSchema.safeParse({
+          orderId: bad,
+          product: "ghid-saturn-in-berbec",
+        }).success,
+        false,
+        bad,
+      );
     }
-    assert.equal(threw, true);
-    mockFetch.clear();
   });
 
-  it("returns token from successful response", async () => {
-    mockFetch.set(async () => mockResponse(true, { token: "ord_xyz123" }, 200));
-    mockFetch.calls = [];
-    const response = await mockFetch.invoke("https://sandbox-merchant.revolut.com/api/orders", {
-      method: "POST",
-      headers: { Authorization: "Bearer sk_test_dummy" },
-      body: JSON.stringify({ amount: 1500, currency: "EUR", metadata: {} }),
-    });
-    const data = await response.json();
-    assert.equal(data.token, "ord_xyz123");
-    mockFetch.clear();
+  it("rejects missing product", () => {
+    assert.equal(
+      verifyOrderSchema.safeParse({ orderId: "pay_abc" }).success,
+      false,
+    );
+  });
+
+  it("rejects ticketCount above 20", () => {
+    assert.equal(
+      verifyOrderSchema.safeParse({
+        orderId: "pay_abc",
+        product: "eveniment-constelatii",
+        eventId: "evt-1",
+        ticketCount: 25,
+      }).success,
+      false,
+    );
   });
 });

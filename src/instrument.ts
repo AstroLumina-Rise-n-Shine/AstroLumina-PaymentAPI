@@ -17,10 +17,10 @@ if (env.PAYMENT_API_SENTRY_DSN) {
     maxBreadcrumbs: 100,
 
     tracesSampler: (samplingContext) => {
-      // Sample 100% of revenue-critical endpoints (order creation and
-      // Revolut webhooks); dashboards and health checks stay sampled down.
+      // Sample 100% of revenue-critical endpoints (checkout session
+      // creation and payment verification); health checks stay sampled down.
       const name = samplingContext?.transactionContext?.name ?? "";
-      if (name.includes("/create-order") || name.includes("/webhook")) {
+      if (name.includes("/create-checkout") || name.includes("/verify-order")) {
         return 1.0;
       }
       if (samplingContext?.transactionContext?.name?.includes("/health")) {
@@ -31,7 +31,7 @@ if (env.PAYMENT_API_SENTRY_DSN) {
 
     tracePropagationTargets: [
       "localhost",
-      /^https:\/\/merchant\.revolut\.com/,
+      /^https:\/\/(test|live)\.dodopayments\.com/,
       /^https:\/\/astrolumina\.pages\.dev/,
       /^https:\/\/develop\.astrolumina\.pages\.dev/,
       /^https:\/\/.*\.astrolumina\.com/,
@@ -53,10 +53,10 @@ if (env.PAYMENT_API_SENTRY_DSN) {
         for (const exception of event.exception.values) {
           if (exception.value) {
             exception.value = exception.value
-              .replace(/sk_[a-zA-Z0-9_]+/g, "sk_[REDACTED]")
+              .replace(/dodo_(test|live)_[a-zA-Z0-9_.-]+/g, "dodo_$1_[REDACTED]")
               .replace(
-                /REVOLUT_PAY_SECRET_KEY['":\s]*['"]?[\w-]+['"]?/gi,
-                "REVOLUT_PAY_SECRET_KEY=[REDACTED]",
+                /DODO_PAYMENTS_API_KEY['":\s]*['"]?[\w.-]+['"]?/gi,
+                "DODO_PAYMENTS_API_KEY=[REDACTED]",
               );
           }
         }
