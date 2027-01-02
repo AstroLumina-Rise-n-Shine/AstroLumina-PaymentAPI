@@ -8,7 +8,7 @@ import { z } from "zod";
 import { env } from "../config/env.js";
 import { Sentry } from "../instrument.js";
 import { createError } from "../middleware/error-handler.js";
-import { strictRateLimiter } from "../middleware/security.js";
+import { rateLimiter, strictRateLimiter } from "../middleware/security.js";
 
 const router = Router();
 
@@ -298,6 +298,63 @@ router.post(
       console.error("Dodo checkout session creation error:", error);
       SentryInstance.captureException(error, {
         tags: { endpoint: "create-checkout" },
+      });
+      next(error);
+    }
+  },
+);
+
+/**
+ * GET /checkout-session/:sessionId
+ *
+ * Proxies Dodo's "Get Checkout Session" so the frontend can poll a session's
+ * payment outcome when the overlay's postMessage events are unreliable.
+ */
+router.get(
+  "/checkout-session/:sessionId",
+  rateLimiter,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const sessionId = z
+        .string()
+        .regex(/^cks_[A-Za-z0-9_-]{21}$/)
+        .safeParse(req.params.sessionId);
+      if (!sessionId.success) {
+        throw createError(400, "Invalid checkout session id");
+      }
+
+      const response = await fetch(
+        `${DODO_API_BASE}/checkouts/${encodeURIComponent(sessionId.data)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${env.DODO_PAYMENTS_API_KEY}`,
+          },
+        },
+      );
+      if (response.status === 404) {
+        res.json({ paymentId: null, paymentStatus: null });
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(`Dodo session lookup failed: ${response.status}`);
+      }
+
+      const data = (await response.json()) as {
+        payment_id?: unknown;
+        payment_status?: unknown;
+      };
+      res.json({
+        paymentId:
+          typeof data.payment_id === "string" ? data.payment_id : null,
+        paymentStatus:
+          typeof data.payment_status === "string"
+            ? data.payment_status
+            : null,
+      });
+    } catch (error) {
+      console.error("Dodo session lookup error:", error);
+      Sentry.captureException(error, {
+        tags: { endpoint: "checkout-session" },
       });
       next(error);
     }
