@@ -1,164 +1,284 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import "./setup-env.js";
+import type { RequestInfo, URL, RequestInit } from "node:url";
 
-import { checkoutBodySchema } from "../src/routes/checkout.js";
+const mockFetch = (() => {
+  let impl:
+    | ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>)
+    | null = null;
+  return {
+    set: (
+      fn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
+    ) => {
+      impl = fn;
+    },
+    clear: () => {
+      impl = null;
+    },
+    calls: [] as Array<[RequestInfo | URL, RequestInit?]>,
+    invoke: async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (impl) {
+        mockFetch.calls.push([input, init]);
+        return impl(input, init);
+      }
+      throw new Error("fetch not mocked");
+    },
+  };
+})();
 
-describe("checkoutBodySchema", () => {
-  it("accepts a valid minimal payload", () => {
-    const res = checkoutBodySchema.safeParse({ amount: 1500, currency: "EUR" });
+;(globalThis as { fetch?: typeof fetch }).fetch = mockFetch.invoke.bind(
+  mockFetch,
+);
+
+import {
+  createCheckoutSchema,
+  verifyOrderSchema,
+  createDodoCheckoutSession,
+  isPaymentPaid,
+} from "../src/routes/checkout.js";
+
+function mockResponse(ok: boolean, data: unknown, status = 200) {
+  return {
+    ok,
+    status,
+    json: async () => data,
+    text: async () => JSON.stringify(data),
+  } as Response;
+}
+
+describe("createDodoCheckoutSession", () => {
+  it("posts product_cart with bound product_id and metadata to test host", async () => {
+    mockFetch.set(async () =>
+      mockResponse(true, {
+        session_id: "cks_123",
+        checkout_url: "https://test.checkout.dodopayments.com/session/cks_123",
+      }),
+    );
+    mockFetch.calls = [];
+
+    const result = await createDodoCheckoutSession({
+      product: "ghid-saturn-in-berbec",
+      ticketCount: 1,
+      customerEmail: "client@example.com",
+      returnUrl: "https://astrolumina.ro/book",
+    });
+
+    assert.equal(result.sessionId, "cks_123");
+    const [url, init] = mockFetch.calls[0];
+    assert.equal(url, "https://test.dodopayments.com/checkouts");
+    assert.equal(init?.method, "POST");
+    assert.equal(
+      (init?.headers as Record<string, string>).Authorization,
+      "Bearer dodo_test_dummy",
+    );
+    const body = JSON.parse(init!.body as string);
+    assert.deepEqual(body.product_cart, [
+      { product_id: "pdt_0NvPzTyjoSgOITbjZuMSx", quantity: 1 },
+    ]);
+    assert.equal(body.billing_currency, "EUR");
+    assert.equal(body.return_url, "https://astrolumina.ro/book");
+    assert.deepEqual(body.customer, { email: "client@example.com" });
+    assert.equal(body.metadata.product, "ghid-saturn-in-berbec");
+    assert.equal(body.metadata.ticketCount, "1");
+    mockFetch.clear();
+  });
+
+  it("uses ticketCount as quantity and adds eventId for the event product", async () => {
+    mockFetch.set(async () =>
+      mockResponse(true, {
+        session_id: "cks_456",
+        checkout_url: "https://test.checkout.dodopayments.com/session/cks_456",
+      }),
+    );
+    mockFetch.calls = [];
+
+    await createDodoCheckoutSession({
+      product: "eveniment-constelatii",
+      ticketCount: 3,
+      eventId: "evt-9",
+      returnUrl: "https://astrolumina.ro/event",
+    });
+
+    const [, init] = mockFetch.calls[0];
+    const body = JSON.parse(init!.body as string);
+    assert.deepEqual(body.product_cart, [
+      { product_id: "pdt_0NvPzUA8BuA9sri4cecFz", quantity: 3 },
+    ]);
+    assert.equal(body.metadata.ticketCount, "3");
+    assert.equal(body.metadata.eventId, "evt-9");
+    assert.equal(body.customer, undefined);
+    mockFetch.clear();
+  });
+
+  it("throws when Dodo returns a non-ok response", async () => {
+    mockFetch.set(async () => mockResponse(false, { error: "bad key" }, 401));
+    await assert.rejects(
+      createDodoCheckoutSession({
+        product: "ghid-saturn-in-berbec",
+        ticketCount: 1,
+        returnUrl: "https://astrolumina.ro/book",
+      }),
+      /Dodo checkout session creation failed: 401/,
+    );
+    mockFetch.clear();
+  });
+
+  it("throws when the response lacks session_id or checkout_url", async () => {
+    mockFetch.set(async () => mockResponse(true, { session_id: "cks_only" }));
+    await assert.rejects(
+      createDodoCheckoutSession({
+        product: "ghid-saturn-in-berbec",
+        ticketCount: 1,
+        returnUrl: "https://astrolumina.ro/book",
+      }),
+      /missing session_id or checkout_url/,
+    );
+    mockFetch.clear();
+  });
+});
+
+describe("isPaymentPaid", () => {
+  const paidPayment = {
+    status: "succeeded",
+    metadata: {
+      product: "ghid-saturn-in-berbec",
+      ticketCount: "1",
+    },
+  };
+  const paidLineItems = {
+    line_items: [
+      { product_id: "pdt_0NvPzTyjoSgOITbjZuMSx", quantity: 1 },
+    ],
+  };
+
+  function mockPaidFetch() {
+    mockFetch.set(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/line-items")) return mockResponse(true, paidLineItems);
+      return mockResponse(true, paidPayment);
+    });
+    mockFetch.calls = [];
+  }
+
+  it("returns true for a succeeded payment with matching metadata and line items", async () => {
+    mockPaidFetch();
+    assert.equal(
+      await isPaymentPaid("pay_abc", "ghid-saturn-in-berbec", 1),
+      true,
+    );
+    mockFetch.clear();
+  });
+
+  it("returns false for a 404 payment", async () => {
+    mockFetch.set(async () => mockResponse(false, {}, 404));
+    assert.equal(
+      await isPaymentPaid("pay_missing", "ghid-saturn-in-berbec", 1),
+      false,
+    );
+    mockFetch.clear();
+  });
+
+  it("returns false when status is not succeeded", async () => {
+    mockFetch.set(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/line-items")) return mockResponse(true, paidLineItems);
+      return mockResponse(true, { ...paidPayment, status: "processing" });
+    });
+    assert.equal(
+      await isPaymentPaid("pay_abc", "ghid-saturn-in-berbec", 1),
+      false,
+    );
+    mockFetch.clear();
+  });
+
+  it("returns false when metadata product does not match", async () => {
+    mockFetch.set(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/line-items")) return mockResponse(true, paidLineItems);
+      return mockResponse(true, {
+        ...paidPayment,
+        metadata: { product: "astrograma-relationala", ticketCount: "1" },
+      });
+    });
+    assert.equal(
+      await isPaymentPaid("pay_abc", "ghid-saturn-in-berbec", 1),
+      false,
+    );
+    mockFetch.clear();
+  });
+
+  it("returns false when the line item is a different product", async () => {
+    mockFetch.set(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/line-items")) {
+        return mockResponse(true, {
+          line_items: [
+            { product_id: "pdt_0NvPzV3KS9Wbgo6ruFcmA", quantity: 1 },
+          ],
+        });
+      }
+      return mockResponse(true, paidPayment);
+    });
+    assert.equal(
+      await isPaymentPaid("pay_abc", "ghid-saturn-in-berbec", 1),
+      false,
+    );
+    mockFetch.clear();
+  });
+
+  it("verifies ticketed payments against quantity and eventId", async () => {
+    mockFetch.set(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/line-items")) {
+        return mockResponse(true, {
+          line_items: [
+            { product_id: "pdt_0NvPzUA8BuA9sri4cecFz", quantity: 3 },
+          ],
+        });
+      }
+      return mockResponse(true, {
+        status: "succeeded",
+        metadata: {
+          product: "eveniment-constelatii",
+          ticketCount: "3",
+          eventId: "evt-9",
+        },
+      });
+    });
+    mockFetch.calls = [];
+    assert.equal(
+      await isPaymentPaid("pay_evt", "eveniment-constelatii", 3, "evt-9"),
+      true,
+    );
+    assert.equal(
+      await isPaymentPaid("pay_evt", "eveniment-constelatii", 3, "evt-other"),
+      false,
+    );
+    mockFetch.clear();
+  });
+});
+
+describe("checkout schemas", () => {
+  it("createCheckoutSchema ignores client-supplied amount/currency", () => {
+    const res = createCheckoutSchema.safeParse({
+      product: "ghid-saturn-in-berbec",
+      returnUrl: "https://astrolumina.ro/book",
+      amount: 1,
+      currency: "USD",
+    });
     assert.equal(res.success, true);
     if (res.success) {
-      assert.equal(res.data.amount, 1500);
-      assert.equal(res.data.currency, "EUR");
-      assert.equal(res.data.ticketCount, 1);
+      assert.equal("amount" in res.data, false);
+      assert.equal("currency" in res.data, false);
     }
   });
 
-  it("requires amount >= 1", () => {
-    assert.equal(checkoutBodySchema.safeParse({ amount: 0, currency: "EUR" }).success, false);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 1, currency: "EUR" }).success, true);
-    assert.equal(checkoutBodySchema.safeParse({ amount: -5, currency: "EUR" }).success, false);
-  });
-
-  it("requires amount to be an integer", () => {
-    assert.equal(
-      checkoutBodySchema.safeParse({ amount: 1500.5, currency: "EUR" }).success,
-      false,
-    );
-    assert.equal(
-      checkoutBodySchema.safeParse({ amount: "1500", currency: "EUR" }).success,
-      true, // z.coerce allows string coercion
-    );
-  });
-
-  it("rejects amount above 100_000_000", () => {
-    assert.equal(
-      checkoutBodySchema.safeParse({ amount: 100_000_001, currency: "EUR" }).success,
-      false,
-    );
-    assert.equal(
-      checkoutBodySchema.safeParse({ amount: 100_000_000, currency: "EUR" }).success,
-      true,
-    );
-  });
-
-  it("requires a 3-letter uppercase currency", () => {
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "EUR" }).success, true);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "usd" }).success, false);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "EURO" }).success, false);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "E" }).success, false);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "123" }).success, false);
-    assert.equal(checkoutBodySchema.safeParse({ amount: 100, currency: "EUR!" }).success, false);
-  });
-
-  it("defaults ticketCount to 1", () => {
-    const res = checkoutBodySchema.safeParse({ amount: 100, currency: "EUR" });
-    assert.equal(res.success, true);
-    if (res.success) assert.equal(res.data.ticketCount, 1);
-  });
-
-  it("accepts ticketCount between 1 and 20 inclusive", () => {
-    for (const tc of [1, 10, 20]) {
-      const res = checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", ticketCount: tc });
-      assert.equal(res.success, true, `ticketCount ${tc} should be valid`);
-    }
-  });
-
-  it("rejects ticketCount outside range", () => {
-    assert.equal(
-      checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", ticketCount: 0 }).success,
-      false,
-    );
-    assert.equal(
-      checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", ticketCount: 21 }).success,
-      false,
-    );
-    assert.equal(
-      checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", ticketCount: -1 }).success,
-      false,
-    );
-  });
-
-  it("accepts a valid optional eventId", () => {
-    const res = checkoutBodySchema.safeParse({
-      amount: 100,
-      currency: "EUR",
-      eventId: "constelatie-ianuarie-2027",
+  it("verifyOrderSchema accepts Dodo payment ids", () => {
+    const res = verifyOrderSchema.safeParse({
+      orderId: "pay_2xK9mQwErTy",
+      product: "astrograma-natala-si-karmica",
     });
     assert.equal(res.success, true);
-    if (res.success) assert.equal(res.data.eventId, "constelatie-ianuarie-2027");
-  });
-
-  it("rejects eventId containing control characters", () => {
-    for (const bad of ["ev\r\nX", "ev\rX", "ev\nX", "ev\tX", "ev\x00X", "ev\x1fX", "ev\x7fX"]) {
-      assert.equal(
-        checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", eventId: bad }).success,
-        false,
-        `eventId ${JSON.stringify(bad)} should be rejected`,
-      );
-    }
-  });
-
-  it("rejects eventId longer than 100 chars", () => {
-    const longId = "a".repeat(101);
-    assert.equal(
-      checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", eventId: longId }).success,
-      false,
-    );
-    const exact100 = "a".repeat(100);
-    assert.equal(
-      checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", eventId: exact100 }).success,
-      true,
-    );
-  });
-
-  it("accepts an optional product up to 64 chars", () => {
-    const res = checkoutBodySchema.safeParse({
-      amount: 100,
-      currency: "EUR",
-      product: "ghid-saturn-in-berbec",
-    });
-    assert.equal(res.success, true);
-    if (res.success) assert.equal(res.data.product, "ghid-saturn-in-berbec");
-  });
-
-  it("rejects empty product", () => {
-    assert.equal(
-      checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", product: "" }).success,
-      false,
-    );
-  });
-
-  it("rejects product longer than 64 chars", () => {
-    const longProduct = "a".repeat(65);
-    assert.equal(
-      checkoutBodySchema.safeParse({ amount: 100, currency: "EUR", product: longProduct }).success,
-      false,
-    );
-  });
-
-  it("ignores unknown fields", () => {
-    const res = checkoutBodySchema.safeParse({
-      amount: 100,
-      currency: "EUR",
-      extra: true,
-      another: "ignored",
-    });
-    assert.equal(res.success, true);
-  });
-
-  it("rejects missing amount", () => {
-    assert.equal(
-      checkoutBodySchema.safeParse({ currency: "EUR" }).success,
-      false,
-    );
-  });
-
-  it("rejects missing currency", () => {
-    assert.equal(
-      checkoutBodySchema.safeParse({ amount: 100 }).success,
-      false,
-    );
   });
 });

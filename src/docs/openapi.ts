@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { env } from "../config/env.js";
-import { checkoutBodySchema } from "../routes/checkout.js";
+import {
+  createCheckoutSchema,
+  verifyOrderSchema,
+} from "../routes/checkout.js";
 
 type JsonSchema = Record<string, unknown>;
 type JsonObject = Record<string, unknown>;
@@ -45,19 +48,41 @@ const jsonBody = (schema: z.ZodType) => ({
   content: { "application/json": { schema: toJsonSchema(schema) } },
 });
 
-const createOrderResponse = {
-  description: "Revolut Pay order created",
+const createCheckoutResponse = {
+  description: "Dodo Payments checkout session created",
   content: {
     "application/json": {
       schema: {
         type: "object",
         properties: {
-          token: {
+          sessionId: {
             type: "string",
-            description: "Order publicId used by the Revolut Pay widget",
+            description: "Dodo checkout session id (cks_...)",
+          },
+          checkoutUrl: {
+            type: "string",
+            description: "Hosted checkout URL used by the overlay SDK",
           },
         },
-        required: ["token"],
+        required: ["sessionId", "checkoutUrl"],
+      },
+    },
+  },
+};
+
+const verifyOrderResponse = {
+  description: "Payment verification result",
+  content: {
+    "application/json": {
+      schema: {
+        type: "object",
+        properties: {
+          verified: {
+            type: "boolean",
+            description: "True when the payment succeeded for the given product",
+          },
+        },
+        required: ["verified"],
       },
     },
   },
@@ -104,7 +129,7 @@ export function buildOpenApiDocument(): JsonObject {
       title: "AstroLumina Payment API",
       version: "1.0.0",
       description:
-        "Stateless Revolut Pay order creation for AstroLumina. Docs are available only outside production.",
+        "Dodo Payments checkout sessions and payment verification for AstroLumina. Docs are available only outside production.",
     },
     servers: [
       {
@@ -117,19 +142,34 @@ export function buildOpenApiDocument(): JsonObject {
       },
     ],
     tags: [
-      { name: "Checkout", description: "Revolut Pay orders" },
+      { name: "Checkout", description: "Dodo Payments checkout" },
       { name: "Health", description: "Service health" },
     ],
     paths: {
-      "/create-order": {
+      "/create-checkout": {
         post: {
           tags: ["Checkout"],
-          summary: "Create a Revolut Pay order",
+          summary: "Create a Dodo Payments checkout session",
           description:
-            "Creates an order with the Revolut Merchant API and returns the token used by the Revolut Pay widget. Amount and currency come from the frontend product catalog.",
-          requestBody: jsonBody(checkoutBodySchema),
+            "Creates a Dodo Payments checkout session for the overlay SDK. Prices are fixed in the Dodo dashboard; the client only selects a product.",
+          requestBody: jsonBody(createCheckoutSchema),
           responses: {
-            "200": createOrderResponse,
+            "200": createCheckoutResponse,
+            "400": errorResponse,
+            "429": { description: "Rate limit exceeded" },
+            "500": errorResponse,
+          },
+        },
+      },
+      "/verify-order": {
+        post: {
+          tags: ["Checkout"],
+          summary: "Verify a Dodo payment",
+          description:
+            "Checks a Dodo payment by id: status, metadata and purchased line items must match the requested product.",
+          requestBody: jsonBody(verifyOrderSchema),
+          responses: {
+            "200": verifyOrderResponse,
             "400": errorResponse,
             "429": { description: "Rate limit exceeded" },
             "500": errorResponse,

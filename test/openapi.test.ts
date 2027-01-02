@@ -6,11 +6,11 @@ import type { Server } from "node:http";
 import { buildOpenApiDocument, toJsonSchema } from "../src/docs/openapi.js";
 import { createDocsRouter, isDocsEnabled } from "../src/docs/router.js";
 import { docsCsp, securityHeaders } from "../src/middleware/security.js";
-import { checkoutBodySchema } from "../src/routes/checkout.js";
+import { createCheckoutSchema } from "../src/routes/checkout.js";
 
 const STAGING_BASE = "https://staging.k8s.astrolumina.ro/api/payment";
 
-const EXPECTED_PATHS = ["/", "/health", "/create-order"];
+const EXPECTED_PATHS = ["/", "/health", "/create-checkout", "/verify-order"];
 
 async function listen(app: express.Express): Promise<{ server: Server; base: string }> {
   return new Promise((resolve) => {
@@ -39,8 +39,11 @@ describe("openapi document", () => {
   });
 
   it("keeps checkout required fields", () => {
-    const schema = toJsonSchema(checkoutBodySchema);
-    assert.deepEqual(schema["required"], ["amount", "currency"]);
+    const schema = toJsonSchema(createCheckoutSchema);
+    assert.deepEqual(
+      (schema["required"] as string[]).sort(),
+      ["product", "returnUrl"],
+    );
     assert.equal(schema["$schema"], undefined);
   });
 });

@@ -301,7 +301,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   # 3. DYNAMIC — boot the API, run OWASP ZAP baseline scan against it
   #
-  # The app validates env strictly (zod) but never calls Revolut Pay/Sentry at
+  # The app validates env strictly (zod) but never calls Dodo Payments/Sentry at
   # boot, so syntactically-valid dummy values are enough for a baseline
   # crawl of: GET /health, POST /create-order, 404 handling.
   # ─────────────────────────────────────────────────────────────────────────
@@ -317,9 +317,9 @@ jobs:
       PAYMENT_API_SERVER_PORT: "3000"
       # Dummy but URL-valid DSN — SDK init succeeds, events go nowhere.
       PAYMENT_API_SENTRY_DSN: https://00000000000000000000000000000000@o0.ingest.sentry.io/0
-      # Dummy Revolut Pay values — satisfy the zod schema; no charge possible.
-      REVOLUT_PAY_SECRET_KEY: sk_test_dummy_key_for_ci_scan_only
-      REVOLUT_PAY_API_VERSION: 2026-08-17
+      # Dummy Dodo Payments values — satisfy the zod schema; no charge possible.
+      DODO_PAYMENTS_API_KEY: dodo_test_dummy_key_for_ci_scan_only
+      DODO_PAYMENTS_ENVIRONMENT: test
       # Dummy CORS endpoint pairs — only schema validation; no traffic.
       ASTROLOGY_API_SERVER_DC_PORT: "3101"
       ASTROLOGY_API_SERVER_DC_DNS: ci.local

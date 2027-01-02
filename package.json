@@ -1,7 +1,7 @@
 {
   "name": "astrolumina-payment-api",
   "version": "2.0.0",
-  "description": "Revolut Pay Payment API for AstroLumina \u2014 astrological services checkout",
+  "description": "Dodo Payments Payment API for AstroLumina \u2014 astrological services checkout",
   "main": "dist/server.js",
   "type": "module",
   "engines": {
