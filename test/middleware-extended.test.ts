@@ -66,6 +66,7 @@ describe("normalizeOrigin", () => {
 
   it("returns null for non-http schemes", () => {
     assert.equal(normalizeOrigin("ftp://x"), null);
+    // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket -- test input asserting ws:// is rejected
     assert.equal(normalizeOrigin("ws://x"), null);
   });
 
